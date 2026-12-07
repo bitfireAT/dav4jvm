@@ -37,7 +37,7 @@ Root level: DAV error parsing, HTTP header helpers, `Property` interface and `Na
 | Ktor Client Encoding | Content-encoding support for Ktor |
 | XPP3 | XML Pull Parser (provided by Android; explicit dep on plain JVM) |
 
-Test-only: Ktor Client Mock, Ktor Client Auth, JUnit 4, kotlinx-coroutines-test, kotlin-test-junit.
+Test-only: Ktor Client Mock, Ktor Client Auth, JUnit 4, kotlinx-coroutines-test, kotlin-test-junit, Kotest assertions (core + Ktor), Kotlin power-assert compiler plugin.
 
 ## Code conventions
 
@@ -53,7 +53,9 @@ Tests live in `src/test/kotlin/at/bitfire/dav4jvm/` and mirror the main source l
 
 Write test bodies in the AAA pattern (Arrange–Act–Assert): three blocks separated by empty lines, even if a block is only one line.
 
-For exception assertions (including suspending code), use kotlin.test's `assertFailsWith<Exception> { … }` instead of JUnit's `assertThrows`. It is `inline`, so suspend calls work inside the block; JUnit's lambda is not suspend-aware.
+Use Kotest assertions (`shouldBe`, `assertSoftly`, collection/nullability matchers, Ktor response matchers like `shouldHaveStatus`) in new tests, and convert existing JUnit/kotlin.test assertions when touching a test. Tests still run with JUnit 4 (no Kotest runner). Power-assert is enabled for `shouldBe`, so failures show the values of all sub-expressions.
+
+For exception assertions (including suspending code), use `shouldThrow<Exception> { … }` or `shouldThrowWithMessage<Exception>("…") { … }`. They are `inline`, so suspend calls work inside the block; JUnit's `assertThrows` lambda is not suspend-aware.
 
 In assertions, prefer explicit values (e.g. `207`) over derived constants (e.g. `HttpStatusCode.MultiStatus.value`).
 
@@ -63,7 +65,7 @@ fun `withdraw() reduces balance by the requested amount`() {
 
     val result = account.withdraw(30)
 
-    assertEquals(70, result.balance)
+    result.balance shouldBe 70
 }
 ```
 

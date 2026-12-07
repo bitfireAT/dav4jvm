@@ -17,6 +17,18 @@ import at.bitfire.dav4jvm.property.webdav.DisplayName
 import at.bitfire.dav4jvm.property.webdav.GetETag
 import at.bitfire.dav4jvm.property.webdav.ResourceType
 import at.bitfire.dav4jvm.property.webdav.WebDAV
+import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.ktor.client.shouldHaveContentType
+import io.kotest.assertions.ktor.client.shouldHaveStatus
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.throwables.shouldThrowWithMessage
+import io.kotest.inspectors.forAll
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -103,12 +115,12 @@ class DavResourceTest {
 
         val result = dav.copy(sampleDestination, false) { "result" }
 
-        assertEquals("result", result)
-        with(engine.requestHistory.last()) {
-            assertEquals(HttpMethod.parse("COPY"), method)
-            assertEquals(sampleUrl.encodedPath, url.encodedPath)
-            assertEquals(sampleDestination.toString(), headers[HttpHeaders.Destination])
-            assertEquals("F", headers[HttpHeaders.Overwrite])
+        result shouldBe "result"
+        assertSoftly(engine.requestHistory.last()) {
+            method shouldBe HttpMethod.parse("COPY")
+            url.encodedPath shouldBe sampleUrl.encodedPath
+            headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
+            headers[HttpHeaders.Overwrite] shouldBe "F"
         }
     }
 
@@ -119,10 +131,10 @@ class DavResourceTest {
 
         val result = dav.copy(sampleDestination, true) { "result" }
 
-        assertEquals("result", result)
-        with(engine.requestHistory.last()) {
-            assertEquals(sampleDestination.toString(), headers[HttpHeaders.Destination])
-            assertNull(headers[HttpHeaders.Overwrite])
+        result shouldBe "result"
+        assertSoftly(engine.requestHistory.last()) {
+            headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
+            headers[HttpHeaders.Overwrite].shouldBeNull()
         }
     }
 
@@ -130,11 +142,9 @@ class DavResourceTest {
     fun `copy 207 Multi-Status throws HttpException`() = runTest {
         val dav = davResource(mockEngine(HttpStatusCode.MultiStatus, sampleText))
 
-        val e = assertFailsWith<HttpException> {
+        shouldThrow<HttpException> {
             dav.copy(sampleDestination, false) { fail("callback must not be called") }
-        }
-
-        assertEquals(207, e.statusCode)
+        }.statusCode shouldBe 207
     }
 
     @Test
@@ -159,8 +169,8 @@ class DavResourceTest {
 
         val result = dav.delete(headersOf("If-Match", "\"SomeETag\"")) { "result" }
 
-        assertEquals("result", result)
-        assertEquals("\"SomeETag\"", engine.requestHistory.last().headers[HttpHeaders.IfMatch])
+        result shouldBe "result"
+        engine.requestHistory.last().headers[HttpHeaders.IfMatch] shouldBe "\"SomeETag\""
     }
 
     @Test
@@ -205,8 +215,8 @@ class DavResourceTest {
         val dav = DavResource(client, sampleUrl)
 
         dav.followRedirects(prepareRequest = { client.prepareGet("https://from.com/") }) { response ->
-            assertEquals(HttpStatusCode.NoContent, response.status)
-            assertEquals(Url("https://to.com/"), dav.location)
+            response shouldHaveStatus 204
+            dav.location shouldBe Url("https://to.com/")
         }
     }
 
@@ -218,13 +228,11 @@ class DavResourceTest {
         val client = HttpClient(engine) { followRedirects = false }
         val dav = DavResource(client, Url("https://from.com"))
 
-        val e = assertFailsWith<DavException> {
+        shouldThrowWithMessage<DavException>("Received redirect from HTTPS to HTTP") {
             dav.followRedirects(prepareRequest = { client.prepareGet("https://from.com/") }) {
                 fail("callback must not be called")
             }
         }
-
-        assertEquals("Received redirect from HTTPS to HTTP", e.message)
     }
 
     @Test
@@ -233,20 +241,22 @@ class DavResourceTest {
         val dav = davResource(engine)
 
         val result = dav.get { response ->
-            assertEquals(sampleText, response.bodyAsText())
-            val eTag = GetETag.fromHttpResponse(response)
-            assertEquals("My Weak ETag", eTag!!.eTag)
-            assertTrue(eTag.weak)
-            assertEquals(ContentType.parse("application/x-test-result"), response.contentType())
+            response shouldHaveStatus 200
+            response shouldHaveContentType ContentType.parse("application/x-test-result")
+            response.bodyAsText() shouldBe sampleText
+            assertSoftly(GetETag.fromHttpResponse(response).shouldNotBeNull()) {
+                eTag shouldBe "My Weak ETag"
+                weak.shouldBeTrue()
+            }
             "result"
         }
 
-        assertEquals("result", result)
-        with(engine.requestHistory.last()) {
-            assertEquals(HttpMethod.Get, method)
-            assertEquals(sampleUrl.encodedPath, url.encodedPath)
-            assertEquals(ContentType.Any.toString(), headers[HttpHeaders.Accept])
-            assertEquals("identity", headers[HttpHeaders.AcceptEncoding])
+        result shouldBe "result"
+        assertSoftly(engine.requestHistory.last()) {
+            method shouldBe HttpMethod.Get
+            url.encodedPath shouldBe sampleUrl.encodedPath
+            headers[HttpHeaders.Accept] shouldBe "*/*"
+            headers[HttpHeaders.AcceptEncoding] shouldBe "identity"
         }
     }
 
@@ -498,11 +508,9 @@ class DavResourceTest {
     fun `propfind 200 OK throws DavException`() = runTest {
         val dav = davResource(MockEngine { respondOk() })
 
-        val e = assertFailsWith<DavException> {
+        shouldThrowWithMessage<DavException>("Expected 207 Multi-Status, got 200 OK") {
             dav.propfind(0, WebDAV.ResourceType).toList()
         }
-
-        assertEquals("Expected 207 Multi-Status, got 200 OK", e.message)
     }
 
     @Test
@@ -527,7 +535,7 @@ class DavResourceTest {
             )
         })
 
-        assertFailsWith<DavException> {
+        shouldThrow<DavException> {
             dav.propfind(0, WebDAV.ResourceType).toList()
         }
     }
@@ -655,9 +663,9 @@ class DavResourceTest {
             .responsesWithRelation()
             .single()
 
-        assertTrue(response.isSuccess())
-        assertEquals(Response.HrefRelation.SELF, relation)
-        assertEquals("My DAV Collection", response[DisplayName::class.java]?.displayName)
+        response.isSuccess().shouldBeTrue()
+        relation shouldBe Response.HrefRelation.SELF
+        response[DisplayName::class.java]?.displayName shouldBe "My DAV Collection"
     }
 
     @Test
@@ -719,47 +727,23 @@ class DavResourceTest {
 
         val items = dav.propfind(1, WebDAV.ResourceType, WebDAV.DisplayName).responsesWithRelation().toList()
 
-        assertEquals(6, items.size)
-        items.forEach { (response, relation) ->
-            when (response.href) {
-                sampleUrl.resolve("/dav/") -> {
-                    assertTrue(response.isSuccess())
-                    assertEquals(Response.HrefRelation.SELF, relation)
-                    assertTrue(response[ResourceType::class.java]!!.types.contains(WebDAV.Collection))
-                    assertEquals("My DAV Collection", response[DisplayName::class.java]?.displayName)
-                }
-
-                sampleUrl.resolve("/dav/subcollection/") -> {
-                    assertTrue(response.isSuccess())
-                    assertEquals(Response.HrefRelation.MEMBER, relation)
-                    assertTrue(response[ResourceType::class.java]!!.types.contains(WebDAV.Collection))
-                    assertEquals("A Subfolder", response[DisplayName::class.java]?.displayName)
-                }
-
-                sampleUrl.resolve("/dav/uid@host:file") -> {
-                    assertTrue(response.isSuccess())
-                    assertEquals(Response.HrefRelation.MEMBER, relation)
-                    assertEquals("Absolute path with @ and :", response[DisplayName::class.java]?.displayName)
-                }
-
-                sampleUrl.resolve("/dav/relative-uid@host.file") -> {
-                    assertTrue(response.isSuccess())
-                    assertEquals(Response.HrefRelation.MEMBER, relation)
-                    assertEquals("Relative path with @", response[DisplayName::class.java]?.displayName)
-                }
-
-                sampleUrl.resolve("/dav/relative:colon.vcf") -> {
-                    assertTrue(response.isSuccess())
-                    assertEquals(Response.HrefRelation.MEMBER, relation)
-                    assertEquals("Relative path with colon", response[DisplayName::class.java]?.displayName)
-                }
-
-                sampleUrl.resolve("/something-very/else") ->
-                    assertEquals(Response.HrefRelation.OTHER, relation)
-
-                else -> fail("unexpected href ${response.href}")
-            }
-        }
+        items.map { (response, relation) ->
+            Triple(response.href, relation, response[DisplayName::class.java]?.displayName)
+        } shouldContainExactlyInAnyOrder listOf(
+            Triple(sampleUrl.resolve("/dav/"), Response.HrefRelation.SELF, "My DAV Collection"),
+            Triple(sampleUrl.resolve("/dav/subcollection/"), Response.HrefRelation.MEMBER, "A Subfolder"),
+            Triple(sampleUrl.resolve("/dav/uid@host:file"), Response.HrefRelation.MEMBER, "Absolute path with @ and :"),
+            Triple(sampleUrl.resolve("/dav/relative-uid@host.file"), Response.HrefRelation.MEMBER, "Relative path with @"),
+            Triple(sampleUrl.resolve("/dav/relative:colon.vcf"), Response.HrefRelation.MEMBER, "Relative path with colon"),
+            Triple(sampleUrl.resolve("/something-very/else"), Response.HrefRelation.OTHER, "Not requested")
+        )
+        items.forAll { (response, _) -> response.isSuccess().shouldBeTrue() }
+        items.filter { (response, _) ->
+            response[ResourceType::class.java]?.types?.contains(WebDAV.Collection) == true
+        }.map { (response, _) -> response.href } shouldContainExactlyInAnyOrder listOf(
+            sampleUrl.resolve("/dav/"),
+            sampleUrl.resolve("/dav/subcollection/")
+        )
     }
 
     @Test
@@ -1002,10 +986,10 @@ class DavResourceTest {
 
         davResource(engine).proppatch(setProperties = emptyMap(), removeProperties = emptyList()).toList()
 
-        with(engine.requestHistory.last()) {
-            assertEquals(HttpMethod.parse("PROPPATCH"), method)
-            assertEquals(DavResource.MIME_XML_UTF8, body.contentType)
-            assertEquals(listOf("application/xml", "text/xml"), headers.getAll(HttpHeaders.Accept))
+        assertSoftly(engine.requestHistory.last()) {
+            method shouldBe HttpMethod.parse("PROPPATCH")
+            body.contentType shouldBe DavResource.MIME_XML_UTF8
+            headers.getAll(HttpHeaders.Accept).shouldNotBeNull() shouldContainExactly listOf("application/xml", "text/xml")
         }
     }
 
