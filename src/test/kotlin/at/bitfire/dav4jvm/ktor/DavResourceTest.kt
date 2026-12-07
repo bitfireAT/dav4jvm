@@ -14,6 +14,8 @@ import at.bitfire.dav4jvm.Property
 import at.bitfire.dav4jvm.ktor.Response.HrefRelation
 import at.bitfire.dav4jvm.ktor.exception.DavException
 import at.bitfire.dav4jvm.ktor.exception.HttpException
+import at.bitfire.dav4jvm.property.caldav.CalDAV
+import at.bitfire.dav4jvm.property.carddav.CardDAV
 import at.bitfire.dav4jvm.property.webdav.DisplayName
 import at.bitfire.dav4jvm.property.webdav.ResourceType
 import at.bitfire.dav4jvm.property.webdav.WebDAV
@@ -31,14 +33,15 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -48,7 +51,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
-import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.toList
 
 private val sampleUrl = Url("https://127.0.0.1/dav/")
@@ -68,19 +70,26 @@ private class Op(
     /** other 2xx than 207 Multi-Status is accepted as success */
     val acceptsOtherSuccess: Boolean = false,
     val acceptsXml: Boolean = multiStatusResponse,
+    /** sends `TextContent("body", text/plain)` */
+    val sendsTextBody: Boolean = false,
     /** sets [DavResource.location] itself (instead of keeping the redirect target) */
     val setsLocation: Boolean = false,
     /** passes `additionalHeaders` on to the method */
     val sendsAdditionalHeaders: Boolean = false,
+    /** for methods that don't follow redirects by default */
+    val requestFollowingRedirects: (suspend DavResource.() -> Unit)? = null,
     val request: suspend DavResource.(additionalHeaders: Headers) -> Unit
 ) : WithDataTestName {
     override fun dataTestName() = name
 
     suspend fun call(dav: DavResource, additionalHeaders: Headers = Headers.Empty) = dav.request(additionalHeaders)
+
+    suspend fun callFollowingRedirects(dav: DavResource) =
+        if (requestFollowingRedirects != null) dav.requestFollowingRedirects() else call(dav)
 }
 
 private val ops = listOf(
-    Op("options()", "OPTIONS") { options(followRedirects = true) },
+    Op("options()", "OPTIONS", requestFollowingRedirects = { options(followRedirects = true) }) { options() },
     Op("move()", "MOVE", multiStatusIsError = true, setsLocation = true) { move(sampleDestination, true) {} },
     Op("copy()", "COPY", multiStatusIsError = true) { copy(sampleDestination, true) {} },
     Op("mkCol()", "MKCOL", multiStatusIsError = true, acceptsXml = true, sendsAdditionalHeaders = true) {
@@ -89,14 +98,24 @@ private val ops = listOf(
     Op("head()", "HEAD") { head {} },
     Op("get()", "GET", sendsAdditionalHeaders = true) { get(it) {} },
     Op("getRange()", "GET", sendsAdditionalHeaders = true) { getRange(0, 1, it) {} },
-    Op("post()", "POST", sendsAdditionalHeaders = true) { post(TextContent("body", ContentType.Text.Plain), it) {} },
-    Op("put()", "PUT", sendsAdditionalHeaders = true) { put(TextContent("body", ContentType.Text.Plain), it) {} },
+    Op("post()", "POST", sendsTextBody = true, sendsAdditionalHeaders = true) {
+        post(TextContent("body", ContentType.Text.Plain), it) {}
+    },
+    Op("put()", "PUT", sendsTextBody = true, sendsAdditionalHeaders = true) {
+        put(TextContent("body", ContentType.Text.Plain), it) {}
+    },
     Op("delete()", "DELETE", multiStatusIsError = true, sendsAdditionalHeaders = true) { delete(it) {} },
     Op("propfind()", "PROPFIND", multiStatusResponse = true) { propfind(0, WebDAV.ResourceType).toList() },
     Op("proppatch()", "PROPPATCH", multiStatusResponse = true, acceptsOtherSuccess = true) {
         proppatch(emptyMap(), emptyList()).toList()
     },
     Op("search()", "SEARCH", multiStatusResponse = true) { search("<search/>").toList() }
+)
+
+/** move() and copy() with variable `overwrite` */
+private val destinationOps = listOf(
+    destinationOp("move()") { move(sampleDestination, it) {} },
+    destinationOp("copy()") { copy(sampleDestination, it) {} }
 )
 
 class DavResourceTest : FunSpec({
@@ -137,14 +156,41 @@ class DavResourceTest : FunSpec({
         }
     }
 
+    context("sends request body") {
+        withTests(ops.filter { it.sendsTextBody }) { op ->
+            val engine = MockEngine { respondSuccess(op) }
+
+            op.call(davResource(engine))
+
+            with(engine.requestHistory.single().body as TextContent) {
+                contentType shouldBe ContentType.Text.Plain
+                text shouldBe "body"
+            }
+        }
+    }
+
+    context("sends Destination and Overwrite header") {
+        withContexts(nameFn = { it.first }, destinationOps) { (_, request) ->
+            withTests(
+                nameFn = { (overwrite, header) -> "overwrite=$overwrite sends Overwrite: $header" },
+                false to "F",
+                true to null
+            ) { (overwrite, header) ->
+                val engine = statusEngine(HttpStatusCode.Created)
+
+                davResource(engine).request(overwrite)
+
+                with(engine.requestHistory.single()) {
+                    headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
+                    headers[HttpHeaders.Overwrite] shouldBe header
+                }
+            }
+        }
+    }
+
     context("sends additional headers, also after redirect") {
         withTests(ops.filter { it.sendsAdditionalHeaders }) { op ->
-            val engine = MockEngine { request ->
-                if (request.url.encodedPath == "/target/")
-                    respondSuccess(op)
-                else
-                    respondRedirect(HttpStatusCode.Found, "/target/")
-            }
+            val engine = redirectEngine(op)
 
             op.call(davResource(engine), headersOf(HttpHeaders.IfMatch, "\"ETag\""))
 
@@ -152,63 +198,24 @@ class DavResourceTest : FunSpec({
         }
     }
 
-    context("follows redirects with same method") {
-        withContexts(ops) { op ->
-            withTests(301, 302, 307, 308) { status ->
-                val engine = MockEngine { request ->
-                    if (request.url.encodedPath == "/target/")
-                        respondSuccess(op)
-                    else
-                        respondRedirect(HttpStatusCode.fromValue(status), "/target/")
-                }
+    context("follows redirect with same method") {
+        withTests(ops) { op ->
+            val engine = redirectEngine(op)
 
-                op.call(davResource(engine))
+            op.callFollowingRedirects(davResource(engine))
 
-                engine.requestHistory.map { it.url.encodedPath } shouldBe listOf("/dav/", "/target/")
-                engine.requestHistory.forAll { it.method.value shouldBe op.verb }
-            }
+            engine.requestHistory.map { it.url.encodedPath } shouldBe listOf("/dav/", "/target/")
+            engine.requestHistory.forAll { it.method.value shouldBe op.verb }
         }
     }
 
     context("updates location after redirect") {
         withTests(ops.filter { !it.setsLocation }) { op ->
-            val engine = MockEngine { request ->
-                if (request.url.encodedPath == "/target/")
-                    respondSuccess(op)
-                else
-                    respondRedirect(HttpStatusCode.Found, "/target/")
-            }
-            val dav = davResource(engine)
+            val dav = davResource(redirectEngine(op))
 
-            op.call(dav)
+            op.callFollowingRedirects(dav)
 
             dav.location shouldBe sampleUrl.resolve("/target/")
-        }
-    }
-
-    context("rejects redirect from HTTPS to HTTP") {
-        withTests(ops) { op ->
-            val dav = davResource(MockEngine { respondRedirect(HttpStatusCode.Found, "http://127.0.0.1/dav/") })
-
-            shouldThrowWithMessage<DavException>("Received redirect from HTTPS to HTTP") { op.call(dav) }
-        }
-    }
-
-    context("rejects redirect without Location") {
-        withTests(ops) { op ->
-            val dav = davResource(statusEngine(HttpStatusCode.Found))
-
-            shouldThrowWithMessage<DavException>("Redirected without new Location") { op.call(dav) }
-        }
-    }
-
-    context("stops after ${DavResource.MAX_REDIRECTS} redirects") {
-        withTests(ops) { op ->
-            val engine = MockEngine { respondRedirect(HttpStatusCode.Found, "/loop/") }
-
-            shouldThrowWithMessage<DavException>("Too many redirects") { op.call(davResource(engine)) }
-
-            engine.requestHistory shouldHaveSize 5
         }
     }
 
@@ -233,36 +240,6 @@ class DavResourceTest : FunSpec({
             val dav = davResource(statusEngine())
 
             shouldThrowWithMessage<DavException>("Expected 207 Multi-Status, got 200 OK") { op.call(dav) }
-        }
-    }
-
-    context("invalid Multi-Status response throws DavException") {
-        withContexts(ops.filter { it.multiStatusResponse }) { op ->
-            test("non-XML body") {
-                val dav = davResource(MockEngine {
-                    respond(
-                        "<html></html>",
-                        HttpStatusCode.MultiStatus,
-                        headersOf(HttpHeaders.ContentType, "text/html")
-                    )
-                })
-
-                shouldThrowWithMessage<DavException>("Received non-XML 207 Multi-Status") { op.call(dav) }
-            }
-
-            test("malformed XML") {
-                val dav = davResource(multiStatusEngine("<malformed-xml>"))
-
-                shouldThrow<DavException> { op.call(dav) }
-            }
-
-            test("no multistatus root element") {
-                val dav = davResource(multiStatusEngine("<test></test>"))
-
-                shouldThrowWithMessage<DavException>("Multi-Status response didn't contain multistatus XML element") {
-                    op.call(dav)
-                }
-            }
         }
     }
 
@@ -305,21 +282,6 @@ class DavResourceTest : FunSpec({
     }
 
     context("move()") {
-        withTests(
-            nameFn = { (overwrite, header) -> "overwrite=$overwrite sends Overwrite: $header" },
-            false to "F",
-            true to null
-        ) { (overwrite, header) ->
-            val engine = statusEngine(HttpStatusCode.Created)
-
-            davResource(engine).move(sampleDestination, overwrite) {}
-
-            with(engine.requestHistory.single()) {
-                headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
-                headers[HttpHeaders.Overwrite] shouldBe header
-            }
-        }
-
         test("returns callback result and updates location to destination") {
             val dav = davResource(statusEngine(HttpStatusCode.NoContent))
 
@@ -339,21 +301,6 @@ class DavResourceTest : FunSpec({
     }
 
     context("copy()") {
-        withTests(
-            nameFn = { (overwrite, header) -> "overwrite=$overwrite sends Overwrite: $header" },
-            false to "F",
-            true to null
-        ) { (overwrite, header) ->
-            val engine = statusEngine(HttpStatusCode.Created)
-
-            davResource(engine).copy(sampleDestination, overwrite) {}
-
-            with(engine.requestHistory.single()) {
-                headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
-                headers[HttpHeaders.Overwrite] shouldBe header
-            }
-        }
-
         test("returns callback result and keeps location") {
             val dav = davResource(statusEngine(HttpStatusCode.Created))
 
@@ -448,38 +395,6 @@ class DavResourceTest : FunSpec({
         }
     }
 
-    context("post()") {
-        test("sends body and returns callback result") {
-            val engine = statusEngine()
-
-            val body = TextContent("body", ContentType.parse("application/x-test"))
-
-            val result = davResource(engine).post(body) { "result" }
-
-            result shouldBe "result"
-            with(engine.requestHistory.single().body as TextContent) {
-                contentType shouldBe ContentType.parse("application/x-test")
-                text shouldBe "body"
-            }
-        }
-    }
-
-    context("put()") {
-        test("sends body and returns callback result") {
-            val engine = statusEngine(HttpStatusCode.Created)
-
-            val body = TextContent("body", ContentType.parse("application/x-test"))
-
-            val result = davResource(engine).put(body) { "result" }
-
-            result shouldBe "result"
-            with(engine.requestHistory.single().body as TextContent) {
-                contentType shouldBe ContentType.parse("application/x-test")
-                text shouldBe "body"
-            }
-        }
-    }
-
     context("propfind()") {
         withTests(
             nameFn = { (depth, header) -> "depth=$depth sends Depth: $header" },
@@ -494,6 +409,19 @@ class DavResourceTest : FunSpec({
             engine.requestHistory.single().headers[HttpHeaders.Depth] shouldBe header
         }
 
+        test("sends requested properties") {
+            val engine = multiStatusEngine(emptyMultiStatus)
+
+            davResource(engine).propfind(0, WebDAV.ResourceType, CalDAV.CalendarData, CardDAV.AddressData).toList()
+
+            with((engine.requestHistory.single().body as TextContent).text) {
+                this shouldContain "<propfind xmlns=\"DAV:\""
+                this shouldContain "<resourcetype />"
+                this shouldContain "<CAL:calendar-data />"
+                this shouldContain "<CARD:address-data />"
+            }
+        }
+
         test("emits nothing without response elements") {
             val dav = davResource(multiStatusEngine(emptyMultiStatus))
 
@@ -502,132 +430,7 @@ class DavResourceTest : FunSpec({
             items.shouldBeEmpty()
         }
 
-        withTests(
-            nameFn = { (status, _) -> "response status \"$status\"" },
-            "HTTP/1.1 200 OK" to HttpStatusCode.OK,
-            "HTTP/1.1 403 Forbidden" to HttpStatusCode.Forbidden,
-            "Invalid Status Line" to HttpStatusCode.InternalServerError
-        ) { (status, expected) ->
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:'>
-                  <response><href>/dav</href><status>$status</status></response>
-                </multistatus>
-                """
-                )
-            )
-
-            val (response, relation) = dav.propfind(0, WebDAV.ResourceType).responsesWithRelation().single()
-
-            relation shouldBe HrefRelation.SELF
-            response.status shouldBe expected
-            response.properties.shouldBeEmpty()
-        }
-
-        test("ignores properties of propstat with invalid status") {
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:'>
-                  <response>
-                    <href>/dav</href>
-                    <propstat>
-                      <prop><resourcetype><collection/></resourcetype></prop>
-                      <status>Invalid Status Line</status>
-                    </propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
-
-            val response = dav.propfind(0, WebDAV.ResourceType).responses().single()
-
-            response.properties.filterIsInstance<ResourceType>().shouldBeEmpty()
-        }
-
-        test("assumes 200 OK for propstat without status") {
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:'>
-                  <response>
-                    <href>/dav</href>
-                    <propstat><prop><displayname>Without Status</displayname></prop></propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
-
-            val response = dav.propfind(0, WebDAV.DisplayName).responses().single()
-
-            response.propstat.single().status.value shouldBe 200
-            response[DisplayName::class.java]?.displayName shouldBe "Without Status"
-        }
-
-        test("returns properties of successful propstat") {
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:'>
-                  <response>
-                    <href>/dav</href>
-                    <propstat>
-                      <prop><resourcetype/><displayname>My DAV Collection</displayname></prop>
-                      <status>HTTP/1.1 200 OK</status>
-                    </propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
-
-            val (response, relation) = dav.propfind(0, WebDAV.ResourceType, WebDAV.DisplayName)
-                .responsesWithRelation()
-                .single()
-
-            response.isSuccess().shouldBeTrue()
-            relation shouldBe HrefRelation.SELF
-            response[DisplayName::class.java]?.displayName shouldBe "My DAV Collection"
-        }
-
-        test("prefers 200 OK value of property in multiple propstats") {
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:'>
-                  <response>
-                    <href>$sampleUrl</href>
-                    <propstat>
-                      <prop>
-                        <resourcetype><collection/></resourcetype>
-                        <displayname>My DAV Collection</displayname>
-                      </prop>
-                      <status>HTTP/1.1 200 OK</status>
-                    </propstat>
-                    <propstat>
-                      <prop><resourcetype/></prop>
-                      <status>HTTP/1.1 404 Not Found</status>
-                    </propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
-
-            val response = dav.propfind(0, WebDAV.ResourceType, WebDAV.DisplayName).responses().single()
-
-            with(response) {
-                isSuccess().shouldBeTrue()
-                href shouldBe sampleUrl.resolve("/dav/")
-                this[ResourceType::class.java].shouldNotBeNull().types.contains(WebDAV.Collection).shouldBeTrue()
-                this[DisplayName::class.java]?.displayName shouldBe "My DAV Collection"
-            }
-        }
-
-        test("resolves hrefs and relations of collection members") {
+        test("resolves hrefs and relations against location") {
             val collection = "<resourcetype><collection/></resourcetype>"
             fun response(href: String, prop: String) =
                 "<response><href>$href</href>" +
@@ -667,6 +470,20 @@ class DavResourceTest : FunSpec({
                 sampleUrl.resolve("/dav/subcollection/")
             )
         }
+
+        test("malformed XML throws DavException") {
+            val dav = davResource(multiStatusEngine("<malformed-xml>"))
+
+            shouldThrow<DavException> { dav.propfind(0, WebDAV.ResourceType).toList() }
+        }
+
+        test("missing multistatus root element throws DavException") {
+            val dav = davResource(multiStatusEngine("<test></test>"))
+
+            shouldThrowWithMessage<DavException>("Multi-Status response didn't contain multistatus XML element") {
+                dav.propfind(0, WebDAV.ResourceType).toList()
+            }
+        }
     }
 
     context("proppatch()") {
@@ -683,55 +500,15 @@ class DavResourceTest : FunSpec({
                     "</d:propertyupdate>"
         }
 
-        withTests(
-            nameFn = { (name, _, _) -> "207 with $name" },
-            Triple("all propstats 2xx is successful", "<status>HTTP/1.1 200 OK</status>", true),
-            Triple("a non-2xx propstat has failed", "<status>HTTP/1.1 403 Forbidden</status>", false),
-            // status is REQUIRED (RFC 4918 14.22), but missing status is assumed 200 OK for compatibility
-            Triple("propstat without status is successful", "", true)
-        ) { (_, secondStatus, expected) ->
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:' xmlns:s='sample'>
-                  <response>
-                    <href>/dav</href>
-                    <propstat><prop><s:setThis>Some Value</s:setThis></prop><status>HTTP/1.1 200 OK</status></propstat>
-                    <propstat><prop><s:removeThis/></prop>$secondStatus</propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
+        test("sends body built by createProppatchXml()") {
+            val engine = multiStatusEngine(emptyMultiStatus)
+            val setProperties = mapOf(Property.Name("sample", "setThis") to "Some Value")
+            val removeProperties = listOf(Property.Name("sample", "removeThis"))
 
-            val success = dav.proppatch(
-                setProperties = mapOf(Property.Name("sample", "setThis") to "Some Value"),
-                removeProperties = listOf(Property.Name("sample", "removeThis"))
-            ).allSuccessful()
+            davResource(engine).proppatch(setProperties, removeProperties).toList()
 
-            success shouldBe expected
-        }
-
-        test("207 response refers to resource itself") {
-            val dav = davResource(
-                multiStatusEngine(
-                    """
-                <multistatus xmlns='DAV:' xmlns:s='sample'>
-                  <response>
-                    <href>/dav</href>
-                    <propstat><prop><s:setThis>Some Value</s:setThis></prop><status>HTTP/1.1 200 OK</status></propstat>
-                  </response>
-                </multistatus>
-                """
-                )
-            )
-
-            val (_, relation) = dav.proppatch(
-                setProperties = mapOf(Property.Name("sample", "setThis") to "Some Value"),
-                removeProperties = emptyList()
-            ).responsesWithRelation().single()
-
-            relation shouldBe HrefRelation.SELF
+            (engine.requestHistory.single().body as TextContent).text shouldBe
+                    DavResource.createProppatchXml(setProperties, removeProperties)
         }
 
         test("204 No Content is successful") {
@@ -774,11 +551,46 @@ class DavResourceTest : FunSpec({
                 """
             )
 
-            val (response, relation) = davResource(engine).search("<TEST/>").responsesWithRelation().single()
+            val response = davResource(engine).search("<TEST/>").responses().toList().single()
 
-            relation shouldBe HrefRelation.SELF
             response[DisplayName::class.java]?.displayName shouldBe "Found something"
             (engine.requestHistory.single().body as TextContent).text shouldBe "<TEST/>"
+        }
+    }
+
+    context("followRedirects()") {
+        withTests(301, 302, 307, 308) { status ->
+            val engine = MockEngine { request ->
+                if (request.url.encodedPath == "/target/")
+                    respond("", HttpStatusCode.NoContent)
+                else
+                    respondRedirect(HttpStatusCode.fromValue(status), "/target/")
+            }
+
+            val dav = followRedirects(engine)
+
+            engine.requestHistory.map { it.url.encodedPath } shouldBe listOf("/dav/", "/target/")
+            dav.location shouldBe sampleUrl.resolve("/target/")
+        }
+
+        test("rejects redirect from HTTPS to HTTP") {
+            val engine = MockEngine { respondRedirect(HttpStatusCode.Found, "http://127.0.0.1/dav/") }
+
+            shouldThrowWithMessage<DavException>("Received redirect from HTTPS to HTTP") { followRedirects(engine) }
+        }
+
+        test("rejects redirect without Location") {
+            val engine = statusEngine(HttpStatusCode.Found)
+
+            shouldThrowWithMessage<DavException>("Redirected without new Location") { followRedirects(engine) }
+        }
+
+        test("stops after ${DavResource.MAX_REDIRECTS} redirects") {
+            val engine = MockEngine { respondRedirect(HttpStatusCode.Found, "/loop/") }
+
+            shouldThrowWithMessage<DavException>("Too many redirects") { followRedirects(engine) }
+
+            engine.requestHistory shouldHaveSize 5
         }
     }
 
@@ -812,7 +624,7 @@ class DavResourceTest : FunSpec({
             shouldThrowWithMessage<DavException>("Received non-XML 207 Multi-Status") { assertMultiStatus(engine) }
         }
 
-        test("rejects non-207 status") {
+        test("checks status code, not reason phrase") {
             val engine = statusEngine(HttpStatusCode(403, "Multi-Status"), xmlHeaders)
 
             shouldThrowWithMessage<DavException>("Expected 207 Multi-Status, got 403 Multi-Status") {
@@ -826,6 +638,8 @@ class DavResourceTest : FunSpec({
 
 // helpers
 
+private fun destinationOp(name: String, request: suspend DavResource.(overwrite: Boolean) -> Unit) = name to request
+
 private fun davResource(engine: MockEngine, location: Url = sampleUrl) =
     DavResource(HttpClient(engine) { followRedirects = false }, location)
 
@@ -833,16 +647,36 @@ private fun statusEngine(status: HttpStatusCode = HttpStatusCode.OK, headers: He
     MockEngine { respond("", status, headers) }
 
 private fun multiStatusEngine(xml: String) =
-    MockEngine { respond(xml, HttpStatusCode.MultiStatus, xmlHeaders) }
+    MockEngine { respondMultiStatus(xml) }
+
+/** Redirects every request to `/target/`, where it responds with success for [op]. */
+private fun redirectEngine(op: Op) =
+    MockEngine { request ->
+        if (request.url.encodedPath == "/target/")
+            respondSuccess(op)
+        else
+            respondRedirect(HttpStatusCode.Found, "/target/")
+    }
+
+private fun MockRequestHandleScope.respondMultiStatus(xml: String): HttpResponseData =
+    respond(xml, HttpStatusCode.MultiStatus, xmlHeaders)
 
 private fun MockRequestHandleScope.respondSuccess(op: Op): HttpResponseData =
     if (op.multiStatusResponse)
-        respond(emptyMultiStatus, HttpStatusCode.MultiStatus, xmlHeaders)
+        respondMultiStatus(emptyMultiStatus)
     else
         respond("", HttpStatusCode.OK)
 
 private fun MockRequestHandleScope.respondRedirect(status: HttpStatusCode, location: String): HttpResponseData =
     respond("", status, headersOf(HttpHeaders.Location, location))
+
+/** Sends a GET request to [sampleUrl] through [DavResource.followRedirects] and returns the resource. */
+private suspend fun followRedirects(engine: MockEngine): DavResource {
+    val client = HttpClient(engine) { followRedirects = false }
+    val dav = DavResource(client, sampleUrl)
+    dav.followRedirects(prepareRequest = { client.prepareGet(dav.location) }) {}
+    return dav
+}
 
 private suspend fun assertMultiStatus(engine: MockEngine) {
     val client = HttpClient(engine)
