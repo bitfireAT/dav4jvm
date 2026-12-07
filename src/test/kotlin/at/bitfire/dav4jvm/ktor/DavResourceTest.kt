@@ -114,8 +114,8 @@ private val ops = listOf(
 
 /** move() and copy() with variable `overwrite` */
 private val overwritingOps = listOf(
-    destinationOp("move()") { move(sampleDestination, it) {} },
-    destinationOp("copy()") { copy(sampleDestination, it) {} }
+    overwritingOp("move()") { move(sampleDestination, it) {} },
+    overwritingOp("copy()") { copy(sampleDestination, it) {} }
 )
 
 class DavResourceTest : FunSpec({
@@ -146,29 +146,6 @@ class DavResourceTest : FunSpec({
         }
     }
 
-    context("sends XML body") {
-        withTests(ops.filter { it.multiStatusResponse }) { op ->
-            val engine = MockEngine { respondSuccess(op) }
-
-            op.call(davResource(engine))
-
-            engine.requestHistory.single().body.contentType shouldBe DavResource.MIME_XML_UTF8
-        }
-    }
-
-    context("sends request body") {
-        withTests(ops.filter { it.sendsTextBody }) { op ->
-            val engine = MockEngine { respondSuccess(op) }
-
-            op.call(davResource(engine))
-
-            with(engine.requestHistory.single().body as TextContent) {
-                contentType shouldBe ContentType.Text.Plain
-                text shouldBe "body"
-            }
-        }
-    }
-
     context("sends Destination and Overwrite header") {
         withContexts(nameFn = { it.first }, overwritingOps) { (_, request) ->
             withTests(
@@ -195,6 +172,29 @@ class DavResourceTest : FunSpec({
             op.call(davResource(engine), headersOf(HttpHeaders.IfMatch, "\"ETag\""))
 
             engine.requestHistory.forAll { it.headers[HttpHeaders.IfMatch] shouldBe "\"ETag\"" }
+        }
+    }
+
+    context("sends XML body") {
+        withTests(ops.filter { it.multiStatusResponse }) { op ->
+            val engine = MockEngine { respondSuccess(op) }
+
+            op.call(davResource(engine))
+
+            engine.requestHistory.single().body.contentType shouldBe DavResource.MIME_XML_UTF8
+        }
+    }
+
+    context("sends request body") {
+        withTests(ops.filter { it.sendsTextBody }) { op ->
+            val engine = MockEngine { respondSuccess(op) }
+
+            op.call(davResource(engine))
+
+            with(engine.requestHistory.single().body as TextContent) {
+                contentType shouldBe ContentType.Text.Plain
+                text shouldBe "body"
+            }
         }
     }
 
@@ -638,7 +638,7 @@ class DavResourceTest : FunSpec({
 
 // helpers
 
-private fun destinationOp(name: String, request: suspend DavResource.(overwrite: Boolean) -> Unit) = name to request
+private fun overwritingOp(name: String, request: suspend DavResource.(overwrite: Boolean) -> Unit) = name to request
 
 private fun davResource(engine: MockEngine, location: Url = sampleUrl) =
     DavResource(HttpClient(engine) { followRedirects = false }, location)
