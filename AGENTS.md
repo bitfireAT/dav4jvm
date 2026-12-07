@@ -37,7 +37,9 @@ Root level: DAV error parsing, HTTP header helpers, `Property` interface and `Na
 | Ktor Client Encoding | Content-encoding support for Ktor |
 | XPP3 | XML Pull Parser (provided by Android; explicit dep on plain JVM) |
 
-Test-only: Ktor Client Mock, Ktor Client Auth, JUnit 4, kotlinx-coroutines-test, kotlin-test-junit, Kotest assertions (core + Ktor), Kotlin power-assert compiler plugin.
+Test-only: Kotest framework (JUnit Platform runner, `io.kotest` Gradle plugin), Kotest assertions (core + Ktor), Ktor
+Client Mock, Ktor Client Auth, Kotlin power-assert compiler plugin; JUnit 4 + JUnit Vintage engine,
+kotlinx-coroutines-test, kotlin-test-junit for tests not yet migrated to Kotest specs.
 
 ## Code conventions
 
@@ -51,22 +53,38 @@ Tests live in `src/test/kotlin/at/bitfire/dav4jvm/` and mirror the main source l
 - `ktor/` — Ktor backend tests (use Ktor MockEngine)
 - Root-level — shared utilities (HttpUtils, XmlReader, Property parsing)
 
-Write test bodies in the AAA pattern (Arrange–Act–Assert): three blocks separated by empty lines, even if a block is only one line.
+Tests run on the JUnit Platform. New tests are Kotest specs; existing JUnit 4 test classes still run (JUnit Vintage
+engine) and are migrated to specs when rewritten. Keep specs Kotlin Multiplatform-compatible (no JVM-only Kotest
+features such as annotation-based config), so they can later move to `commonTest`.
 
-Use Kotest assertions (`shouldBe`, `assertSoftly`, collection/nullability matchers, Ktor response matchers like `shouldHaveStatus`) in new tests, and convert existing JUnit/kotlin.test assertions when touching a test. Tests still run with JUnit 4 (no Kotest runner). Power-assert is enabled for `shouldBe`, so failures show the values of all sub-expressions.
+- Use `FunSpec`. Group tests with `context(…)`, one per tested method, in the order of the tested class.
+- Test a behavior that several methods share once, as a table over those methods (`withTests` / `withContexts`), not per
+  method. `DavResourceTest` is the reference: a table of request methods plus rule contexts like "follows redirects" or
+  "207 Multi-Status throws HttpException". Table rows implement `WithDataTestName` (or use `nameFn`) so the report shows
+  readable names.
+- Spec bodies are `suspend`; don't wrap them in `runTest`.
+- Keep test state inside the test (specs are single-instance; don't share mutable fields like a `MockEngine` between
+  tests).
+- Keep Arrange, Act and Assert visually separated, for instance by an empty line between the blocks.
 
-For exception assertions (including suspending code), use `shouldThrow<Exception> { … }` or `shouldThrowWithMessage<Exception>("…") { … }`. They are `inline`, so suspend calls work inside the block; JUnit's `assertThrows` lambda is not suspend-aware.
+Use Kotest assertions (`shouldBe`, collection/nullability matchers, Ktor response matchers like `shouldHaveStatus`
+etc.), and convert existing JUnit/kotlin.test assertions when touching a test. Power-assert is enabled for `shouldBe`,
+so failures show the values of all sub-expressions.
 
 In assertions, prefer explicit values (e.g. `207`) over derived constants (e.g. `HttpStatusCode.MultiStatus.value`).
 
 ```kotlin
-fun `withdraw() reduces balance by the requested amount`() {
-    val account = Account(balance = 100)
+class AccountTest : FunSpec({
+    context("withdraw()") {
+        test("reduces balance by the requested amount") {
+            val account = Account(balance = 100)
 
-    val result = account.withdraw(30)
+            val result = account.withdraw(30)
 
-    result.balance shouldBe 70
-}
+            result.balance shouldBe 70
+        }
+    }
+})
 ```
 
 Run all tests with `./gradlew test`.
