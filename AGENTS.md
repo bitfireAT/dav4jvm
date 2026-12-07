@@ -4,7 +4,11 @@ dav4jvm is a WebDAV/CalDAV/CardDAV client library for the JVM, originally writte
 
 The library uses **Ktor** as its HTTP client: the Ktor-based implementation lives in `ktor/` and is designed to eventually support Kotlin Multiplatform.
 
-> **Maintenance note for agents:** Keep this file up to date. When making structural changes — adding/removing packages, introducing new major dependencies, changing the HTTP backend — update the relevant sections here as part of the same change. Only reflect genuinely significant structural changes; don't update for routine additions like new property classes.
+> **Maintenance note for agents:** Keep this file up to date. When making structural changes — adding/removing packages,
+> introducing new major dependencies, changing the HTTP backend — update the relevant sections here as part of the same
+> change. Only reflect genuinely significant structural changes and the most important design decisions; don't add details
+> (e.g. which test style or helper to use) and don't update for routine additions like new property classes. Keep sections
+> short.
 
 ## Module layout
 
@@ -37,9 +41,8 @@ Root level: DAV error parsing, HTTP header helpers, `Property` interface and `Na
 | Ktor Client Encoding | Content-encoding support for Ktor |
 | XPP3 | XML Pull Parser (provided by Android; explicit dep on plain JVM) |
 
-Test-only: Kotest framework (JUnit Platform runner, `io.kotest` Gradle plugin), Kotest assertions (core + Ktor), Ktor
-Client Mock, Ktor Client Auth, Kotlin power-assert compiler plugin; JUnit 4 + JUnit Vintage engine,
-kotlinx-coroutines-test, kotlin-test-junit for tests not yet migrated to Kotest specs.
+Test-only: Kotest (framework + assertions), Ktor Client Mock, Kotlin power-assert; JUnit 4 (via JUnit Vintage) for tests
+not yet migrated to Kotest.
 
 ## Code conventions
 
@@ -53,25 +56,13 @@ Tests live in `src/test/kotlin/at/bitfire/dav4jvm/` and mirror the main source l
 - `ktor/` — Ktor backend tests (use Ktor MockEngine)
 - Root-level — shared utilities (HttpUtils, XmlReader, Property parsing)
 
-Tests run on the JUnit Platform. New tests are Kotest specs; existing JUnit 4 test classes still run (JUnit Vintage
-engine) and are migrated to specs when rewritten. Keep specs Kotlin Multiplatform-compatible (no JVM-only Kotest
-features such as annotation-based config), so they can later move to `commonTest`.
+Tests are Kotest specs (JUnit 4 classes still run and are migrated when rewritten). Keep them Kotlin
+Multiplatform-compatible. Test shared behavior once where it's implemented, or as a table over the methods that share
+it – not again for every method.
 
-- Use `FunSpec`. Group tests with `context(…)`, one per tested method, in the order of the tested class.
-- Test a behavior that several methods share once, as a table over those methods (`withTests` / `withContexts`), not per
-  method. `DavResourceTest` is the reference: a table of request methods plus rule contexts like "follows redirects" or
-  "207 Multi-Status throws HttpException". Table rows implement `WithDataTestName` (or use `nameFn`) so the report shows
-  readable names.
-- Spec bodies are `suspend`; don't wrap them in `runTest`.
-- Keep test state inside the test (specs are single-instance; don't share mutable fields like a `MockEngine` between
-  tests).
-- Keep Arrange, Act and Assert visually separated, for instance by an empty line between the blocks.
-
-Use Kotest assertions (`shouldBe`, collection/nullability matchers, Ktor response matchers like `shouldHaveStatus`
-etc.), and convert existing JUnit/kotlin.test assertions when touching a test. Power-assert is enabled for `shouldBe`,
-so failures show the values of all sub-expressions.
-
-In assertions, prefer explicit values (e.g. `207`) over derived constants (e.g. `HttpStatusCode.MultiStatus.value`).
+Use Kotest assertions (power-assert is enabled for `shouldBe`) and prefer explicit values (e.g. `207`) over derived
+constants (e.g. `HttpStatusCode.MultiStatus.value`). Keep Arrange, Act and Assert visually separated, for instance by
+an empty line between the blocks:
 
 ```kotlin
 class AccountTest : FunSpec({

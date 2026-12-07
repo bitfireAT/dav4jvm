@@ -113,7 +113,7 @@ private val ops = listOf(
 )
 
 /** move() and copy() with variable `overwrite` */
-private val destinationOps = listOf(
+private val overwritingOps = listOf(
     destinationOp("move()") { move(sampleDestination, it) {} },
     destinationOp("copy()") { copy(sampleDestination, it) {} }
 )
@@ -170,7 +170,7 @@ class DavResourceTest : FunSpec({
     }
 
     context("sends Destination and Overwrite header") {
-        withContexts(nameFn = { it.first }, destinationOps) { (_, request) ->
+        withContexts(nameFn = { it.first }, overwritingOps) { (_, request) ->
             withTests(
                 nameFn = { (overwrite, header) -> "overwrite=$overwrite sends Overwrite: $header" },
                 false to "F",
