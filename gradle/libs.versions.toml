@@ -7,7 +7,7 @@ junit-vintage = "5.13.4"
 kotlin = "2.4.21"
 kotlin-coroutines = "1.11.0"
 kotest = "6.2.7"
-ktor = "3.6.1"
+ktor = "3.6.2"
 spotbugs = "4.10.5"
 xpp3Version = "1.1.6"
 
