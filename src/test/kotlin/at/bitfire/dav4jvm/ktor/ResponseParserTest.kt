@@ -11,6 +11,14 @@
 package at.bitfire.dav4jvm.ktor
 
 import at.bitfire.dav4jvm.XmlUtils
+import at.bitfire.dav4jvm.property.webdav.DisplayName
+import at.bitfire.dav4jvm.property.webdav.ResourceType
+import at.bitfire.dav4jvm.property.webdav.WebDAV
+import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -224,6 +232,82 @@ class ResponseParserTest {
         item as MultiStatusItem.Response
 
         assertEquals(2, item.response.propstat.size)
+    }
+
+
+    @Test
+    fun `parseResponse maps response status`() {
+        val response = parse("<response><href>/container/</href><status>HTTP/1.1 403 Forbidden</status></response>")
+
+        response.status shouldBe HttpStatusCode.Forbidden
+    }
+
+    @Test
+    fun `parseResponse maps invalid response status to 500`() {
+        val response = parse("<response><href>/container/</href><status>Invalid Status Line</status></response>")
+
+        response.status shouldBe HttpStatusCode.InternalServerError
+    }
+
+    @Test
+    fun `parseResponse ignores properties of propstat with invalid status`() {
+        val response = parse(
+            """
+            <response>
+              <href>/container/</href>
+              <propstat>
+                <prop><resourcetype><collection/></resourcetype></prop>
+                <status>Invalid Status Line</status>
+              </propstat>
+            </response>
+        """
+        )
+
+        response[ResourceType::class.java].shouldBeNull()
+    }
+
+    @Test
+    fun `parseResponse assumes 200 OK for propstat without status`() {
+        val response = parse(
+            """
+            <response>
+              <href>/container/</href>
+              <propstat><prop><displayname>Without Status</displayname></prop></propstat>
+            </response>
+        """
+        )
+
+        response.propstat.single().status shouldBe HttpStatusCode.OK
+        response[DisplayName::class.java]?.displayName shouldBe "Without Status"
+    }
+
+    @Test
+    fun `parseResponse prefers property of 200 OK propstat`() {
+        val response = parse(
+            """
+            <response>
+              <href>/container/</href>
+              <propstat>
+                <prop><resourcetype><collection/></resourcetype></prop>
+                <status>HTTP/1.1 200 OK</status>
+              </propstat>
+              <propstat>
+                <prop><resourcetype/></prop>
+                <status>HTTP/1.1 404 Not Found</status>
+              </propstat>
+            </response>
+        """
+        )
+
+        response[ResourceType::class.java].shouldNotBeNull().types shouldContain WebDAV.Collection
+    }
+
+    private fun parse(responseXml: String): Response {
+        val xml = XmlUtils.newPullParser()
+        xml.setInput(StringReader("<multistatus xmlns='DAV:'>$responseXml</multistatus>"))
+        xml.nextTag()   // multistatus
+        xml.nextTag()   // response
+        return (parser.parseResponse(xml) as MultiStatusItem.Response).response
     }
 
 

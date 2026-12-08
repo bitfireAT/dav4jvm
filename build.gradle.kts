@@ -26,6 +26,7 @@ val jitpackVersion: String? = System.getenv("VERSION")
 version = if (jitpackVersion?.isSemVer() == true) jitpackVersion else gitCommit ?: "SNAPSHOT"
 
 plugins {
+    alias(libs.plugins.kotest)
     alias(libs.plugins.kotlin.jvm)
     `maven-publish`
 
@@ -45,6 +46,14 @@ publishing {
             url = uri(layout.buildDirectory.dir("repo"))
         }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+}
+
+kotest {
+    enablePowerAssert = true
 }
 
 tasks.withType<DokkaTask>().configureEach {
@@ -71,7 +80,11 @@ dependencies {
     implementation(libs.ktor.client.encoding)
 
     testImplementation(libs.junit4)
+    testImplementation(libs.kotest.assertions.core)
+    testImplementation(libs.kotest.assertions.ktor)
+    testImplementation(libs.kotest.runner.junit5)
     testImplementation(libs.kotlin.coroutines.test)
     testImplementation(libs.kotlin.test.junit)
     testImplementation(libs.ktor.client.mock)
+    testRuntimeOnly(libs.junit.vintage.engine)
 }

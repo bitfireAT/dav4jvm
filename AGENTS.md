@@ -4,7 +4,11 @@ dav4jvm is a WebDAV/CalDAV/CardDAV client library for the JVM, originally writte
 
 The library uses **Ktor** as its HTTP client: the Ktor-based implementation lives in `ktor/` and is designed to eventually support Kotlin Multiplatform.
 
-> **Maintenance note for agents:** Keep this file up to date. When making structural changes — adding/removing packages, introducing new major dependencies, changing the HTTP backend — update the relevant sections here as part of the same change. Only reflect genuinely significant structural changes; don't update for routine additions like new property classes.
+> **Maintenance note for agents:** Keep this file up to date. When making structural changes — adding/removing packages,
+> introducing new major dependencies, changing the HTTP backend — update the relevant sections here as part of the same
+> change. Only reflect genuinely significant structural changes and the most important design decisions; don't add details
+> (e.g. which test style or helper to use) and don't update for routine additions like new property classes. Keep sections
+> short.
 
 ## Module layout
 
@@ -37,7 +41,8 @@ Root level: DAV error parsing, HTTP header helpers, `Property` interface and `Na
 | Ktor Client Encoding | Content-encoding support for Ktor |
 | XPP3 | XML Pull Parser (provided by Android; explicit dep on plain JVM) |
 
-Test-only: Ktor Client Mock, Ktor Client Auth, JUnit 4, kotlinx-coroutines-test, kotlin-test-junit.
+Test-only: Kotest (framework + assertions), Ktor Client Mock, Kotlin power-assert; JUnit 4 (via JUnit Vintage) for tests
+not yet migrated to Kotest.
 
 ## Code conventions
 
@@ -51,20 +56,26 @@ Tests live in `src/test/kotlin/at/bitfire/dav4jvm/` and mirror the main source l
 - `ktor/` — Ktor backend tests (use Ktor MockEngine)
 - Root-level — shared utilities (HttpUtils, XmlReader, Property parsing)
 
-Write test bodies in the AAA pattern (Arrange–Act–Assert): three blocks separated by empty lines, even if a block is only one line.
+Tests are Kotest specs (JUnit 4 classes still run and are migrated when rewritten). Keep them Kotlin
+Multiplatform-compatible. Test shared behavior once where it's implemented, or as a table over the methods that share
+it – not again for every method.
 
-For exception assertions (including suspending code), use kotlin.test's `assertFailsWith<Exception> { … }` instead of JUnit's `assertThrows`. It is `inline`, so suspend calls work inside the block; JUnit's lambda is not suspend-aware.
-
-In assertions, prefer explicit values (e.g. `207`) over derived constants (e.g. `HttpStatusCode.MultiStatus.value`).
+Use Kotest assertions (power-assert is enabled for `shouldBe`) and prefer explicit values (e.g. `207`) over derived
+constants (e.g. `HttpStatusCode.MultiStatus.value`). Keep Arrange, Act and Assert visually separated, for instance by
+an empty line between the blocks:
 
 ```kotlin
-fun `withdraw() reduces balance by the requested amount`() {
-    val account = Account(balance = 100)
+class AccountTest : FunSpec({
+    context("withdraw()") {
+        test("reduces balance by the requested amount") {
+            val account = Account(balance = 100)
 
-    val result = account.withdraw(30)
+            val result = account.withdraw(30)
 
-    assertEquals(70, result.balance)
-}
+            result.balance shouldBe 70
+        }
+    }
+})
 ```
 
 Run all tests with `./gradlew test`.
