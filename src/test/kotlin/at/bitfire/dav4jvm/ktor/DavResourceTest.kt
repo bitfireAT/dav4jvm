@@ -30,11 +30,13 @@ import io.kotest.engine.names.WithDataTestName
 import io.kotest.inspectors.forAll
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldBeSingle
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -112,11 +114,37 @@ private val ops = listOf(
     Op("search()", "SEARCH", multiStatusResponse = true) { search("<search/>").toList() }
 )
 
-/** move() and copy() with variable `overwrite` */
+/** Method of [DavResource] with variable `overwrite` */
+private data class OverwritingOp(
+    val name: String,
+    val request: suspend DavResource.(overwrite: Boolean) -> Unit
+) : WithDataTestName {
+    override fun dataTestName() = name
+}
+
 private val overwritingOps = listOf(
-    overwritingOp("move()") { move(sampleDestination, it) {} },
-    overwritingOp("copy()") { copy(sampleDestination, it) {} }
+    OverwritingOp("move()") { move(sampleDestination, it) {} },
+    OverwritingOp("copy()") { copy(sampleDestination, it) {} }
 )
+
+/** `Overwrite` header that move() and copy() send for given `overwrite` */
+private data class OverwriteHeader(val overwrite: Boolean, val header: String?) : WithDataTestName {
+    override fun dataTestName() = "overwrite=$overwrite sends Overwrite: $header"
+}
+
+/** `Depth` header that propfind() sends for given `depth` */
+private data class DepthHeader(val depth: Int, val header: String) : WithDataTestName {
+    override fun dataTestName() = "depth=$depth sends Depth: $header"
+}
+
+/** 207 Multi-Status response that [DavResource.assertMultiStatus] accepts */
+private data class MultiStatusResponse(
+    val name: String,
+    val contentType: ContentType?,
+    val body: String = ""
+) : WithDataTestName {
+    override fun dataTestName() = "accepts $name"
+}
 
 class DavResourceTest : FunSpec({
 
@@ -128,7 +156,7 @@ class DavResourceTest : FunSpec({
 
             op.call(davResource(engine))
 
-            with(engine.requestHistory.single()) {
+            with(engine.requestHistory.shouldBeSingle()) {
                 method.value shouldBe op.verb
                 url.encodedPath shouldBe "/dav/"
             }
@@ -141,23 +169,22 @@ class DavResourceTest : FunSpec({
 
             op.call(davResource(engine))
 
-            engine.requestHistory.single().headers.getAll(HttpHeaders.Accept) shouldBe
+            engine.requestHistory.shouldBeSingle().headers.getAll(HttpHeaders.Accept) shouldBe
                     listOf("application/xml", "text/xml")
         }
     }
 
     context("sends Destination and Overwrite header") {
-        withContexts(nameFn = { it.first }, overwritingOps) { (_, request) ->
+        withContexts(overwritingOps) { (_, request) ->
             withTests(
-                nameFn = { (overwrite, header) -> "overwrite=$overwrite sends Overwrite: $header" },
-                false to "F",
-                true to null
+                OverwriteHeader(overwrite = false, header = "F"),
+                OverwriteHeader(overwrite = true, header = null)
             ) { (overwrite, header) ->
                 val engine = statusEngine(HttpStatusCode.Created)
 
                 davResource(engine).request(overwrite)
 
-                with(engine.requestHistory.single()) {
+                with(engine.requestHistory.shouldBeSingle()) {
                     headers[HttpHeaders.Destination] shouldBe sampleDestination.toString()
                     headers[HttpHeaders.Overwrite] shouldBe header
                 }
@@ -181,7 +208,7 @@ class DavResourceTest : FunSpec({
 
             op.call(davResource(engine))
 
-            engine.requestHistory.single().body.contentType shouldBe DavResource.MIME_XML_UTF8
+            engine.requestHistory.shouldBeSingle().body.contentType shouldBe DavResource.MIME_XML_UTF8
         }
     }
 
@@ -191,7 +218,7 @@ class DavResourceTest : FunSpec({
 
             op.call(davResource(engine))
 
-            with(engine.requestHistory.single().body as TextContent) {
+            with(engine.requestHistory.shouldBeSingle().body.shouldBeInstanceOf<TextContent>()) {
                 contentType shouldBe ContentType.Text.Plain
                 text shouldBe "body"
             }
@@ -268,7 +295,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).options()
 
-            with(engine.requestHistory.single()) {
+            with(engine.requestHistory.shouldBeSingle()) {
                 headers[HttpHeaders.ContentLength] shouldBe "0"
                 headers[HttpHeaders.AcceptEncoding] shouldBe "identity"
             }
@@ -317,9 +344,9 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).mkCol("<mkcol/>") {}
 
-            with(engine.requestHistory.single()) {
+            with(engine.requestHistory.shouldBeSingle()) {
                 body.contentType shouldBe DavResource.MIME_XML_UTF8
-                (body as TextContent).text shouldBe "<mkcol/>"
+                body.shouldBeInstanceOf<TextContent>().text shouldBe "<mkcol/>"
             }
         }
 
@@ -328,7 +355,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).mkCol(null) {}
 
-            engine.requestHistory.single().headers[HttpHeaders.ContentType].shouldBeNull()
+            engine.requestHistory.shouldBeSingle().headers[HttpHeaders.ContentType].shouldBeNull()
         }
 
         test("uses given method name") {
@@ -336,7 +363,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).mkCol("<mkcalendar/>", methodName = "MKCALENDAR") {}
 
-            engine.requestHistory.single().method.value shouldBe "MKCALENDAR"
+            engine.requestHistory.shouldBeSingle().method.value shouldBe "MKCALENDAR"
         }
 
         test("appends trailing slash to location") {
@@ -344,7 +371,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine, Url("https://127.0.0.1/dav/new")).mkCol(null) {}
 
-            engine.requestHistory.single().url.encodedPath shouldBe "/dav/new/"
+            engine.requestHistory.shouldBeSingle().url.encodedPath shouldBe "/dav/new/"
         }
     }
 
@@ -369,7 +396,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).get {}
 
-            with(engine.requestHistory.single()) {
+            with(engine.requestHistory.shouldBeSingle()) {
                 headers[HttpHeaders.Accept] shouldBe "*/*"
                 headers[HttpHeaders.AcceptEncoding] shouldBe "identity"
             }
@@ -380,7 +407,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).get(disableCompression = false) {}
 
-            engine.requestHistory.single().headers[HttpHeaders.AcceptEncoding].shouldBeNull()
+            engine.requestHistory.shouldBeSingle().headers[HttpHeaders.AcceptEncoding].shouldBeNull()
         }
     }
 
@@ -391,22 +418,21 @@ class DavResourceTest : FunSpec({
             val result = davResource(engine).getRange(100, 342) { "result" }
 
             result shouldBe "result"
-            engine.requestHistory.single().headers[HttpHeaders.Range] shouldBe "bytes=100-441"
+            engine.requestHistory.shouldBeSingle().headers[HttpHeaders.Range] shouldBe "bytes=100-441"
         }
     }
 
     context("propfind()") {
         withTests(
-            nameFn = { (depth, header) -> "depth=$depth sends Depth: $header" },
-            0 to "0",
-            1 to "1",
-            -1 to "infinity"
+            DepthHeader(depth = 0, header = "0"),
+            DepthHeader(depth = 1, header = "1"),
+            DepthHeader(depth = -1, header = "infinity")
         ) { (depth, header) ->
             val engine = multiStatusEngine(emptyMultiStatus)
 
             davResource(engine).propfind(depth, WebDAV.ResourceType).toList()
 
-            engine.requestHistory.single().headers[HttpHeaders.Depth] shouldBe header
+            engine.requestHistory.shouldBeSingle().headers[HttpHeaders.Depth] shouldBe header
         }
 
         test("sends requested properties") {
@@ -414,7 +440,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).propfind(0, WebDAV.ResourceType, CalDAV.CalendarData, CardDAV.AddressData).toList()
 
-            with((engine.requestHistory.single().body as TextContent).text) {
+            with(engine.requestHistory.shouldBeSingle().body.shouldBeInstanceOf<TextContent>().text) {
                 this shouldContain "<propfind xmlns=\"DAV:\""
                 this shouldContain "<resourcetype />"
                 this shouldContain "<CAL:calendar-data />"
@@ -507,7 +533,7 @@ class DavResourceTest : FunSpec({
 
             davResource(engine).proppatch(setProperties, removeProperties).toList()
 
-            (engine.requestHistory.single().body as TextContent).text shouldBe
+            engine.requestHistory.shouldBeSingle().body.shouldBeInstanceOf<TextContent>().text shouldBe
                     DavResource.createProppatchXml(setProperties, removeProperties)
         }
 
@@ -551,10 +577,10 @@ class DavResourceTest : FunSpec({
                 """
             )
 
-            val response = davResource(engine).search("<TEST/>").responses().toList().single()
+            val response = davResource(engine).search("<TEST/>").responses().toList().shouldBeSingle()
 
             response[DisplayName::class.java]?.displayName shouldBe "Found something"
-            (engine.requestHistory.single().body as TextContent).text shouldBe "<TEST/>"
+            engine.requestHistory.shouldBeSingle().body.shouldBeInstanceOf<TextContent>().text shouldBe "<TEST/>"
         }
     }
 
@@ -596,14 +622,13 @@ class DavResourceTest : FunSpec({
 
     context("assertMultiStatus()") {
         withTests(
-            nameFn = { (name, _, _) -> "accepts $name" },
-            Triple("missing Content-Type", null, ""),
-            Triple("application/xml", ContentType.Application.Xml, ""),
-            Triple("text/xml", ContentType.Text.Xml, ""),
-            Triple(
+            MultiStatusResponse("missing Content-Type", contentType = null),
+            MultiStatusResponse("application/xml", ContentType.Application.Xml),
+            MultiStatusResponse("text/xml", ContentType.Text.Xml),
+            MultiStatusResponse(
                 "non-XML Content-Type with XML body",
                 ContentType.Application.OctetStream,
-                "<?xml version=\"1.0\"><test/>"
+                body = "<?xml version=\"1.0\"><test/>"
             )
         ) { (_, contentType, body) ->
             val headers = contentType?.let { headersOf(HttpHeaders.ContentType, it.toString()) } ?: headersOf()
@@ -637,8 +662,6 @@ class DavResourceTest : FunSpec({
 
 
 // helpers
-
-private fun overwritingOp(name: String, request: suspend DavResource.(overwrite: Boolean) -> Unit) = name to request
 
 private fun davResource(engine: MockEngine, location: Url = sampleUrl) =
     DavResource(HttpClient(engine) { followRedirects = false }, location)

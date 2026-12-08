@@ -28,7 +28,6 @@ version = if (jitpackVersion?.isSemVer() == true) jitpackVersion else gitCommit 
 plugins {
     alias(libs.plugins.kotest)
     alias(libs.plugins.kotlin.jvm)
-    alias(libs.plugins.kotlin.power.assert)
     `maven-publish`
 
     alias(libs.plugins.dokka)
@@ -53,9 +52,8 @@ tasks.withType<Test>().configureEach {
     useJUnitPlatform()
 }
 
-powerAssert {
-    functions = listOf("io.kotest.matchers.shouldBe", "kotlin.assert")
-    includedSourceSets = listOf("test")
+kotest {
+    enablePowerAssert = true
 }
 
 tasks.withType<DokkaTask>().configureEach {
